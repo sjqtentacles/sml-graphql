@@ -30,7 +30,7 @@ exactly as written, so `parse` ∘ `printDocument` ∘ `parse` round-trips
 ```sml
 structure Graphql : sig
   datatype value =
-      VVar of string | VInt of int | VFloat of real | VString of string
+      VVar of string | VInt of IntInf.int | VFloat of real | VString of string
     | VBool of bool | VNull | VEnum of string
     | VList of value list | VObject of (string * value) list
   datatype ty = TNamed of string | TList of ty | TNonNull of ty

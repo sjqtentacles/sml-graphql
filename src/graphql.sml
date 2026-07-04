@@ -7,7 +7,7 @@ struct
   (* ===================== AST ===================== *)
   datatype value =
       VVar    of string
-    | VInt    of int
+    | VInt    of IntInf.int
     | VFloat  of real
     | VString of string
     | VBool   of bool
@@ -116,9 +116,18 @@ struct
                 intPart >>= (fn ip =>
                 fracPart >>= (fn fp =>
                 expPart  >>= (fn ep =>
+                  (* Integers are arbitrary precision (IntInf), so a large
+                     literal parses losslessly and identically on MLton (32-bit
+                     default int) and Poly/ML (63-bit) instead of raising
+                     Overflow. The NONE arms are unreachable given the grammar
+                     but handled totally so no unchecked valOf is on the path. *)
                   if fp = "" andalso ep = ""
-                  then return (VInt  (valOf (Int.fromString  (toSml (sgn ^ ip)))))
-                  else return (VFloat (valOf (Real.fromString (toSml (sgn ^ ip ^ fp ^ ep))))))))))
+                  then (case IntInf.fromString (toSml (sgn ^ ip)) of
+                            SOME n => return (VInt n)
+                          | NONE => fail "invalid integer literal")
+                  else (case Real.fromString (toSml (sgn ^ ip ^ fp ^ ep)) of
+                            SOME r => return (VFloat r)
+                          | NONE => fail "invalid float literal"))))))
 
     (* ---- strings ---- *)
     val hexDigit = sat Char.isHexDigit
@@ -302,7 +311,7 @@ struct
     fun pValue v =
         case v of
             VVar s    => "$" ^ s
-          | VInt n    => fixSign (Int.toString n)
+          | VInt n    => fixSign (IntInf.toString n)
           | VFloat r  => fmtFloat r
           | VString s => quote s
           | VBool b   => if b then "true" else "false"

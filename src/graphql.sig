@@ -22,7 +22,7 @@ sig
      variable references, so they get their own type. *)
   datatype value =
       VVar    of string                  (* $name (without the '$')        *)
-    | VInt    of int
+    | VInt    of IntInf.int              (* arbitrary precision (any size) *)
     | VFloat  of real
     | VString of string
     | VBool   of bool

@@ -247,6 +247,22 @@ struct
           (G.valueEq (G.jsonToValue (G.valueToJson (G.VList [G.VInt 1, G.VString "y"])),
                       G.VList [G.VInt 1, G.VString "y"]))
 
+      (* ---------- large integers (arbitrary precision) ----------
+         VInt carries IntInf, so a big literal parses and prints losslessly and
+         identically on MLton (32-bit default int) and Poly/ML (63-bit) instead
+         of crashing on the old unchecked Int.fromString. *)
+      val () = section "large integers"
+      val () = check "large int literal parses + prints losslessly"
+                 (let val doc = G.parse "{ f(x: 123456789012345678901234567890) }"
+                  in String.isSubstring "123456789012345678901234567890"
+                       (G.printDocument doc)
+                  end)
+      val hugeI = valOf (IntInf.fromString "1700000000000")  (* ms timestamp, > 2^31 *)
+      val () = check "large VInt serializes to JSON losslessly"
+                 (JsonPretty.toString (G.valueToJson (G.VInt hugeI)) = "1700000000000")
+      val () = check "large VInt round-trips through the JSON bridge"
+                 (G.valueEq (G.jsonToValue (G.valueToJson (G.VInt hugeI)), G.VInt hugeI))
+
       (* ---------- 13. error handling ---------- *)
       val () = section "errors"
       val () = checkRaises "parse raises on garbage" (fn () => G.parse "{ a b")
