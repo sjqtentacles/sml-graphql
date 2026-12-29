@@ -268,6 +268,126 @@ struct
       val () = checkRaises "parse raises on garbage" (fn () => G.parse "{ a b")
       val () = checkBool "parseOpt NONE on garbage" (true, not (isSome (G.parseOpt "}{")))
       val () = checkBool "parseOpt SOME on valid" (true, isSome (G.parseOpt "{ a }"))
+
+      (* The one argument value of `{ f(x: <lit>) }`; NONE if it is rejected. *)
+      fun argOf lit =
+          case G.parseOpt ("{ f(x: " ^ lit ^ ") }") of
+              SOME [ G.OperationDefinition { selectionSet =
+                [ G.Field { arguments = [ (_, v) ], ... } ], ... } ] => SOME v
+            | _ => NONE
+      fun argIs name (lit, v) =
+          check name (case argOf lit of SOME w => G.valueEq (v, w) | NONE => false)
+      fun sameParse (s1, s2) =
+          case (G.parseOpt s1, G.parseOpt s2) of
+              (SOME d1, SOME d2) => G.documentEq (d1, d2)
+            | _ => false
+      fun rejects name src = checkBool name (false, isSome (G.parseOpt src))
+      fun rejectsArg name lit = rejects name ("{ f(x: " ^ lit ^ ") }")
+      fun docWith v =
+          [ G.OperationDefinition
+              { operation = G.Query, name = NONE, variableDefinitions = [],
+                directives = [],
+                selectionSet =
+                  [ G.Field { alias = NONE, name = "f", arguments = [ ("x", v) ],
+                              directives = [], selectionSet = [] } ] } ]
+      fun printsArg name (v, lit) =
+          checkString name ("{\n  f(x: " ^ lit ^ ")\n}", G.printDocument (docWith v))
+      fun raisesGraphQL name f =
+          check name ((ignore (f ()); false) handle G.GraphQLError _ => true)
+
+      (* ---------- 14. \u escapes are UTF-8 ---------- *)
+      val () = section "unicode escapes"
+      val () = argIs "ASCII" ("\"\\u0041\\u007f\"", G.VString "A\127")
+      val () = argIs "two bytes" ("\"\\u0080\\u00e9\\u07FF\"",
+                                  G.VString "\194\128\195\169\223\191")
+      val () = argIs "three bytes" ("\"\\u0800\\u4e2d\\uFFFF\"",
+                                    G.VString "\224\160\128\228\184\173\239\191\191")
+      val () = argIs "surrogate pair" ("\"\\uD83D\\uDE00\"", G.VString "\240\159\152\128")
+      val () = argIs "first and last surrogate pairs"
+                     ("\"\\uD800\\uDC00\\uDBFF\\uDFFF\"",
+                      G.VString "\240\144\128\128\244\143\191\191")
+      val () = rejectsArg "lone high surrogate" "\"\\uD83D\""
+      val () = rejectsArg "lone low surrogate" "\"\\uDE00\""
+      val () = rejectsArg "high surrogate before a non-surrogate" "\"\\uD83D\\u0041\""
+      val () = check "escaped text round-trips" (roundTrips "{ f(s: \"\\u4e2d\\uD83D\\uDE00\") }")
+
+      (* ---------- 15. raw characters in strings ---------- *)
+      val () = section "string source characters"
+      val () = argIs "raw tab" ("\"a\tb\"", G.VString "a\tb")
+      val () = argIs "raw U+007F" ("\"a\127b\"", G.VString "a\127b")
+      val () = rejectsArg "raw newline" "\"a\nb\""
+      val () = rejectsArg "raw carriage return" "\"a\rb\""
+      val () = rejectsArg "raw U+0001" "\"a\001b\""
+
+      (* ---------- 16. byte order mark ---------- *)
+      val () = section "byte order mark"
+      val () = check "leading BOM ignored"
+                 (sameParse ("\239\187\191{ a }", "{ a }"))
+      val () = check "BOM between tokens ignored"
+                 (sameParse ("{ a\239\187\191b }", "{ a b }"))
+      val () = rejects "part of a BOM is not ignored" "\239\187{ a }"
+
+      (* ---------- 17. numbers end where they should ---------- *)
+      val () = section "number lookahead"
+      val () = rejectsArg "leading zero" "[01]"
+      val () = rejectsArg "negative leading zero" "[-01]"
+      val () = rejectsArg "int then name" "[123abc]"
+      val () = rejectsArg "int then underscore" "[1_000]"
+      val () = rejectsArg "float then name" "[1.5x]"
+      val () = rejectsArg "float then dot" "[1.5.2]"
+      val () = argIs "separated numbers are still a list"
+                     ("[0 1,2#c\n3 4.5]",
+                      G.VList [G.VInt 0, G.VInt 1, G.VInt 2, G.VInt 3, G.VFloat 4.5])
+
+      (* ---------- 18. variable defaults are constants ---------- *)
+      val () = section "constant default values"
+      val () = rejects "variable as a default" "query Q($a: Int = $b) { a }"
+      val () = rejects "variable inside a list default" "query Q($a: [Int] = [1, $b]) { a }"
+      val () = rejects "variable inside an object default" "query Q($a: I = {k: [$b]}) { a }"
+      val () = check "constant defaults still parse"
+                 (roundTrips "query Q($a: I = {k: [1, E, null]}) { a }")
+      val () = argIs "variables inside argument values still parse"
+                     ("[{k: $b}]", G.VList [G.VObject [("k", G.VVar "b")]])
+
+      (* ---------- 19. floats print and compare exactly ---------- *)
+      val () = section "floats"
+      val () = List.app (fn (r, lit) => printsArg ("prints " ^ lit) (G.VFloat r, lit))
+                 [ (0.1234567890123456, "0.1234567890123456"),
+                   (0.1, "0.1"), (~2.5, "-2.5"), (1500.0, "1500.0"),
+                   (100000.0, "100000.0"), (123456789012.0, "123456789012.0"),
+                   (1234567890123.0, "1234567890123.0"), (1E12, "1E12"),
+                   (0.0001, "0.0001"), (0.00001, "1E-5"), (~1.5E~7, "-1.5E-7"),
+                   (1.7976931348623157E308, "1.7976931348623157E308"),
+                   (0.0, "0.0") ]
+      val () = check "printed floats re-parse to the same real"
+                 (List.all
+                    (fn r =>
+                       case G.parse (G.printDocument (docWith (G.VFloat r))) of
+                           [ G.OperationDefinition { selectionSet =
+                             [ G.Field { arguments = [ (_, G.VFloat x) ], ... } ], ... } ] =>
+                               Real.== (x, r)
+                         | _ => false)
+                    [ 1.0 / 3.0, ~2.0 / 3.0, 0.1 + 0.2, 1E15 + 0.3, 1E22 / 7.0,
+                      1E~300 / 3.0, 1E300 / 7.0 ])
+      val () = checkBool "nearby floats are not equal"
+                 (false, G.valueEq (G.VFloat 0.1234567890123456, G.VFloat 0.123456789012))
+      val () = checkBool "a tiny float is not zero"
+                 (false, G.valueEq (G.VFloat 1E~10, G.VFloat 0.0))
+      val inf = 1.0 / 0.0
+      val () = check "NaN equals NaN" (G.valueEq (G.VFloat (inf - inf), G.VFloat (inf - inf)))
+      val () = raisesGraphQL "printing infinity raises"
+                 (fn () => G.printDocument (docWith (G.VFloat inf)))
+      val () = raisesGraphQL "printing NaN raises"
+                 (fn () => G.printDocument (docWith (G.VList [G.VFloat (inf - inf)])))
+      val () = argIs "exponent signs" ("[1e+5, 1E5, 15e-1]",
+                                       G.VList [G.VFloat 1E5, G.VFloat 1E5, G.VFloat 1.5])
+      val () = rejectsArg "literal too large for a real" "1e999"
+      val () = raisesGraphQL "very long exponent raises GraphQLError"
+                 (fn () => G.parse "{ f(x: -1e99999999999999999999) }")
+      val () = argIs "very long negative exponent is zero"
+                     ("1e-99999999999999999999", G.VFloat 0.0)
+      val () = argIs "zero with a very long exponent is zero"
+                     ("0.0e99999999999999999999", G.VFloat 0.0)
     in
       Harness.run ()
     end

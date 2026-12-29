@@ -10,9 +10,9 @@ so GraphQL list/object values bridge cleanly to `Json.json`.
 
 No FFI, threads, clock or randomness: the same source always parses to the same
 AST and prints to the same bytes under **MLton** and **Poly/ML**. Whitespace,
-commas and `#` comments are insignificant; field/argument ordering is preserved
+commas, `#` comments and the Unicode BOM are insignificant; field/argument ordering is preserved
 exactly as written, so `parse` ∘ `printDocument` ∘ `parse` round-trips
-(structurally, via the real-aware `documentEq`).
+(structurally, via `documentEq`, which compares floats exactly).
 
 - Full executable-document grammar: operations (`query` / `mutation` /
   `subscription`, named or shorthand), variable definitions with default values
@@ -55,7 +55,7 @@ structure Graphql : sig
   exception GraphQLError of string
   val parse         : string -> document       (* raises GraphQLError *)
   val parseOpt      : string -> document option
-  val printDocument : document -> string
+  val printDocument : document -> string       (* raises GraphQLError on inf/nan *)
   val valueEq       : value * value -> bool
   val documentEq    : document * document -> bool
   val valueToJson   : value -> Json.json
@@ -157,22 +157,23 @@ examples/
   demo.sml       parse / print / round-trip / JSON-bridge walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       Star Wars spec vectors + round-trips (29 checks)
+  test.sml       Star Wars spec vectors + round-trips (85 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-29 deterministic checks over the canonical GraphQL specification examples:
+85 deterministic checks over the canonical GraphQL specification examples:
 the shorthand hero query, a named query with variables and an `Episode!`
 argument, a mutation, a subscription, fragment definitions with spreads,
 inline fragments (`... on Droid` / `... on Human`), aliases, `@include`/`@skip`
 directives, complex argument values (nested objects/lists/enums/`null`/floats),
 variable default values and `[String!]!` types, comment/comma insignificance,
-canonical pretty-print output, and the JSON value bridge. Every parse is also
-re-printed and re-parsed to assert a structural round-trip. Run `make all-tests`
-to verify identical output under both compilers.
+canonical pretty-print output, the JSON value bridge, and the lexical rules for
+`\u` escapes, string characters, the BOM, numbers and exact floats. Every specification
+example is also re-printed and re-parsed to assert a structural round-trip. Run
+`make all-tests` to verify identical output under both compilers.
 
 ## License
 

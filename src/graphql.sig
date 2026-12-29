@@ -7,10 +7,11 @@
 
    The grammar follows the GraphQL specification's ExecutableDocument: a
    document is a non-empty list of operation/fragment definitions. Whitespace,
-   commas and `#` line comments are insignificant (ignored). Field/argument
+   commas, `#` line comments and the Unicode BOM are insignificant (ignored).
+   Strings are UTF-8, so a \uXXXX escape becomes UTF-8 bytes. Field/argument
    ordering is preserved exactly as written (source order), so the printer
    round-trips: `parse o printDocument o parse` is structurally equal to
-   `parse` (compare with `documentEq`, which is real-aware).
+   `parse` (compare with `documentEq`).
 
    No FFI, threads, clock or randomness: the same input always parses to the
    same AST and prints to the same bytes under MLton and Poly/ML. *)
@@ -89,12 +90,14 @@ sig
   val parseOpt : string -> document option
 
   (* Deterministic, canonically-indented pretty-printer. The output re-parses
-     to a `documentEq`-equal document (round-trip guarantee). *)
+     to a `documentEq`-equal document (round-trip guarantee), floats included.
+     Raises `GraphQLError` on an infinite or NaN `VFloat`, which GraphQL has no
+     literal for; `parse` never produces one. *)
   val printDocument : document -> string
 
-  (* Real-aware structural equality (reals compared with an epsilon), so
-     parse/print round-trips can be checked without relying on polymorphic
-     equality over `real` (which SML forbids). *)
+  (* Structural equality, so parse/print round-trips can be checked without
+     relying on polymorphic equality over `real` (which SML forbids). Reals
+     are compared exactly (`Real.==`), except that NaN equals NaN. *)
   val valueEq    : value * value -> bool
   val documentEq : document * document -> bool
 
