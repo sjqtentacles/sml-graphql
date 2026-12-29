@@ -60,6 +60,30 @@ struct
 
   exception GraphQLError of string
 
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* ===================== parser ===================== *)
   local
     open CharParsec
@@ -134,7 +158,7 @@ struct
           else if IntInf.> (expo, lim) then NONE
           else if IntInf.< (expo, IntInf.~ lim) then SOME 0.0
           else
-            case (Real.fromString (mant ^ "E" ^ IntInf.toString expo)
+            case (realFromString (mant ^ "E" ^ IntInf.toString expo)
                   handle Overflow => NONE) of
                 SOME r => if Real.isFinite r then SOME r else NONE
               | NONE => NONE
@@ -386,7 +410,7 @@ struct
                 let val s = Real.fmt (StringCvt.SCI (SOME (n - 1))) a
                 in
                   if n >= 17 then (n, s)
-                  else case Real.fromString s of
+                  else case realFromString s of
                            SOME x => if Real.== (x, a) then (n, s) else digits (n + 1)
                          | NONE => digits (n + 1)
                 end

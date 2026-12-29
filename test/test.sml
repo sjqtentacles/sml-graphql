@@ -395,6 +395,15 @@ struct
                      ("1e-99999999999999999999", G.VFloat 0.0)
       val () = argIs "zero with a very long exponent is zero"
                      ("0.0e99999999999999999999", G.VFloat 0.0)
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      fun isExactly name (lit, e) =
+          check name (case argOf lit of
+                          SOME (G.VFloat r) => Real.== (r, Math.pow (2.0, e)) | _ => false)
+      val () = isExactly "reads 2^-52" ("2.220446049250313e-16", ~52.0)
+      val () = isExactly "reads 2^63" ("9223372036854775808.0", 63.0)
+      val () = checkBool "prints 2^-52 in 16 digits"
+                 (true, String.isSubstring "2.220446049250313E-16"
+                          (G.printDocument (docWith (G.VFloat (Math.pow (2.0, ~52.0))))))
     in
       Harness.run ()
     end
