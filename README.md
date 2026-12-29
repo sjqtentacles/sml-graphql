@@ -157,14 +157,14 @@ examples/
   demo.sml       parse / print / round-trip / JSON-bridge walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       Star Wars spec vectors + round-trips (87 checks)
+  test.sml       Star Wars spec vectors + round-trips (90 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-87 deterministic checks over the canonical GraphQL specification examples:
+90 deterministic checks over the canonical GraphQL specification examples:
 the shorthand hero query, a named query with variables and an `Episode!`
 argument, a mutation, a subscription, fragment definitions with spreads,
 inline fragments (`... on Droid` / `... on Human`), aliases, `@include`/`@skip`
