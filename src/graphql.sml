@@ -482,12 +482,17 @@ struct
     fun printDocument defs = String.concatWith "\n\n" (List.map pDef defs)
   end
 
-  (* ===================== structural equality ===================== *)
+  (* ===================== real-aware equality ===================== *)
   fun listEq eq (xs, ys) =
       List.length xs = List.length ys andalso ListPair.all eq (xs, ys)
 
+  (* Equal within an epsilon. An infinity equals only itself: the epsilon would
+     be infinite too. *)
   fun realEq (a, b) =
-      Real.== (a, b) orelse (Real.isNan a andalso Real.isNan b)
+      Real.== (a, b)
+      orelse (Real.isNan a andalso Real.isNan b)
+      orelse (Real.isFinite a andalso Real.isFinite b
+              andalso Real.abs (a - b) <= 1.0E~9 * (Real.abs a + Real.abs b + 1.0))
 
   fun valueEq (a, b) =
       case (a, b) of

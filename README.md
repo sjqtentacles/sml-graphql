@@ -12,7 +12,7 @@ No FFI, threads, clock or randomness: the same source always parses to the same
 AST and prints to the same bytes under **MLton** and **Poly/ML**. Whitespace,
 commas, `#` comments and the Unicode BOM are insignificant; field/argument ordering is preserved
 exactly as written, so `parse` ∘ `printDocument` ∘ `parse` round-trips
-(structurally, via `documentEq`, which compares floats exactly).
+(structurally, via the real-aware `documentEq`), and every float reads back exactly.
 
 - Full executable-document grammar: operations (`query` / `mutation` /
   `subscription`, named or shorthand), variable definitions with default values
@@ -157,14 +157,14 @@ examples/
   demo.sml       parse / print / round-trip / JSON-bridge walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       Star Wars spec vectors + round-trips (85 checks)
+  test.sml       Star Wars spec vectors + round-trips (87 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-85 deterministic checks over the canonical GraphQL specification examples:
+87 deterministic checks over the canonical GraphQL specification examples:
 the shorthand hero query, a named query with variables and an `Episode!`
 argument, a mutation, a subscription, fragment definitions with spreads,
 inline fragments (`... on Droid` / `... on Human`), aliases, `@include`/`@skip`

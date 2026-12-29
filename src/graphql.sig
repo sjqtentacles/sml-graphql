@@ -11,7 +11,7 @@
    Strings are UTF-8, so a \uXXXX escape becomes UTF-8 bytes. Field/argument
    ordering is preserved exactly as written (source order), so the printer
    round-trips: `parse o printDocument o parse` is structurally equal to
-   `parse` (compare with `documentEq`).
+   `parse` (compare with `documentEq`, which is real-aware).
 
    No FFI, threads, clock or randomness: the same input always parses to the
    same AST and prints to the same bytes under MLton and Poly/ML. *)
@@ -90,14 +90,16 @@ sig
   val parseOpt : string -> document option
 
   (* Deterministic, canonically-indented pretty-printer. The output re-parses
-     to a `documentEq`-equal document (round-trip guarantee), floats included.
+     to a `documentEq`-equal document (round-trip guarantee), and each float to
+     exactly the same real.
      Raises `GraphQLError` on an infinite or NaN `VFloat`, which GraphQL has no
      literal for; `parse` never produces one. *)
   val printDocument : document -> string
 
-  (* Structural equality, so parse/print round-trips can be checked without
-     relying on polymorphic equality over `real` (which SML forbids). Reals
-     are compared exactly (`Real.==`), except that NaN equals NaN. *)
+  (* Real-aware structural equality (reals compared with an epsilon, 1E-9
+     relative to 1 + |a| + |b|; NaN equals NaN), so parse/print round-trips can
+     be checked without relying on polymorphic equality over `real` (which SML
+     forbids). For an exact comparison compare the `printDocument` outputs. *)
   val valueEq    : value * value -> bool
   val documentEq : document * document -> bool
 

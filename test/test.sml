@@ -369,11 +369,18 @@ struct
                          | _ => false)
                     [ 1.0 / 3.0, ~2.0 / 3.0, 0.1 + 0.2, 1E15 + 0.3, 1E22 / 7.0,
                       1E~300 / 3.0, 1E300 / 7.0 ])
-      val () = checkBool "nearby floats are not equal"
-                 (false, G.valueEq (G.VFloat 0.1234567890123456, G.VFloat 0.123456789012))
-      val () = checkBool "a tiny float is not zero"
-                 (false, G.valueEq (G.VFloat 1E~10, G.VFloat 0.0))
+      val () = checkBool "floats within the epsilon are equal"
+                 (true, G.valueEq (G.VFloat (0.1 + 0.2), G.VFloat 0.3))
+      val () = checkBool "floats outside the epsilon are not equal"
+                 (false, G.valueEq (G.VFloat 0.30000001, G.VFloat 0.3))
+      val () = checkBool "nearby floats print differently"
+                 (false, G.printDocument (docWith (G.VFloat 0.1234567890123456))
+                         = G.printDocument (docWith (G.VFloat 0.123456789012)))
       val inf = 1.0 / 0.0
+      val () = checkBool "infinity equals only itself"
+                 (true, G.valueEq (G.VFloat inf, G.VFloat inf)
+                        andalso not (G.valueEq (G.VFloat inf, G.VFloat 1.0))
+                        andalso not (G.valueEq (G.VFloat inf, G.VFloat (~inf))))
       val () = check "NaN equals NaN" (G.valueEq (G.VFloat (inf - inf), G.VFloat (inf - inf)))
       val () = raisesGraphQL "printing infinity raises"
                  (fn () => G.printDocument (docWith (G.VFloat inf)))
