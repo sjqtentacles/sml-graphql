@@ -60,6 +60,30 @@ struct
 
   exception GraphQLError of string
 
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* ===================== parser ===================== *)
   local
     open CharParsec
@@ -69,13 +93,15 @@ struct
     infixr 1 <|>
     infix 0 <?>
 
-    (* ---- ignored tokens: whitespace, commas and `#` comments ---- *)
+    (* ---- ignored tokens: whitespace, commas, `#` comments and the Unicode
+       byte order mark U+FEFF (EF BB BF in UTF-8) ---- *)
     fun isIgn c =
         c = #" " orelse c = #"\t" orelse c = #"\n" orelse c = #"\r" orelse c = #","
     val lineComment =
         char #"#" >> many (sat (fn c => c <> #"\n" andalso c <> #"\r")) >> return ()
     val ignored =
-        skipMany ((sat isIgn >> return ()) <|> lineComment)
+        skipMany ((sat isIgn >> return ()) <|> lineComment
+                  <|> (string "\239\187\191" >> return ()))
 
     (* A lexeme eats trailing ignored tokens, so parsers compose under choice. *)
     fun lexeme p = p <* ignored
@@ -111,23 +137,55 @@ struct
         <|> return ""
     (* GraphQL writes negatives with '-'; SML's readers want '~'. *)
     fun toSml s = String.implode (List.map (fn #"-" => #"~" | c => c) (String.explode s))
+
+    (* The value of an unsigned float literal: digits, "" or "." digits, and
+       "" or an exponent. NONE when it is too large to be a finite real. An
+       exponent far outside the range of `real` is settled here, because some
+       versions of Real.fromString raise Overflow on one. *)
+    fun floatValue (ip, fp, ep) =
+        let
+          val mant = ip ^ fp
+          val lim = IntInf.fromInt (String.size mant + 400)
+          val expo =
+              if ep = "" then 0
+              else
+                let val ds = String.extract (ep, 1, NONE)
+                    val ds = if String.isPrefix "+" ds
+                             then String.extract (ds, 1, NONE) else ds
+                in Option.getOpt (IntInf.fromString (toSml ds), 0) end
+        in
+          if CharVector.all (fn c => c = #"0" orelse c = #".") mant then SOME 0.0
+          else if IntInf.> (expo, lim) then NONE
+          else if IntInf.< (expo, IntInf.~ lim) then SOME 0.0
+          else
+            case (realFromString (mant ^ "E" ^ IntInf.toString expo)
+                  handle Overflow => NONE) of
+                SOME r => if Real.isFinite r then SOME r else NONE
+              | NONE => NONE
+        end
+
+    (* A number may not run into another digit, a '.' or a name: `01` and
+       `123abc` are errors, not two tokens. *)
+    val numberEnd =
+        notFollowedBy (sat (fn c => Char.isDigit c orelse c = #"." orelse isNameStart c))
     val pNumber =
         lexeme (option "" (char #"-" >> return "-") >>= (fn sgn =>
                 intPart >>= (fn ip =>
                 fracPart >>= (fn fp =>
                 expPart  >>= (fn ep =>
+                numberEnd >>= (fn () =>
                   (* Integers are arbitrary precision (IntInf), so a large
                      literal parses losslessly and identically on MLton (32-bit
                      default int) and Poly/ML (63-bit) instead of raising
-                     Overflow. The NONE arms are unreachable given the grammar
+                     Overflow. The NONE arm is unreachable given the grammar
                      but handled totally so no unchecked valOf is on the path. *)
                   if fp = "" andalso ep = ""
                   then (case IntInf.fromString (toSml (sgn ^ ip)) of
                             SOME n => return (VInt n)
                           | NONE => fail "invalid integer literal")
-                  else (case Real.fromString (toSml (sgn ^ ip ^ fp ^ ep)) of
-                            SOME r => return (VFloat r)
-                          | NONE => fail "invalid float literal"))))))
+                  else (case floatValue (ip, fp, ep) of
+                            SOME r => return (VFloat (if sgn = "" then r else ~r))
+                          | NONE => fail "float literal out of range")))))))
 
     (* ---- strings ---- *)
     val hexDigit = sat Char.isHexDigit
@@ -135,23 +193,59 @@ struct
         if c >= #"0" andalso c <= #"9" then ord c - ord #"0"
         else if c >= #"a" andalso c <= #"f" then ord c - ord #"a" + 10
         else ord c - ord #"A" + 10
+    val hex4 =
+        count 4 hexDigit >>= (fn hs =>
+          return (List.foldl (fn (c, a) => a * 16 + hexVal c) 0 hs))
+
+    (* UTF-8 encoding of a code point in 0..0x10FFFF. *)
+    fun utf8 cp =
+        let
+          fun cont n = chr (0x80 + n mod 64)
+        in
+          if cp < 0x80 then str (chr cp)
+          else if cp < 0x800 then implode [chr (0xC0 + cp div 64), cont cp]
+          else if cp < 0x10000 then
+            implode [chr (0xE0 + cp div 4096), cont (cp div 64), cont cp]
+          else
+            implode [chr (0xF0 + cp div 262144), cont (cp div 4096),
+                     cont (cp div 64), cont cp]
+        end
+
+    fun isHigh u = u >= 0xD800 andalso u <= 0xDBFF
+    fun isLow u = u >= 0xDC00 andalso u <= 0xDFFF
+
+    (* The part of \uXXXX after the `u`. An escaped high surrogate and the
+       escaped low surrogate after it make one code point; a surrogate on its
+       own is not a character and has no UTF-8 form, so it is an error. *)
+    val unicodeEscape =
+        hex4 >>= (fn u =>
+          if isHigh u then
+            char #"\\" >> char #"u" >> hex4 >>= (fn v =>
+              if isLow v
+              then return (utf8 (0x10000 + (u - 0xD800) * 1024 + (v - 0xDC00)))
+              else fail "lone surrogate in \\u escape")
+          else if isLow u then fail "lone surrogate in \\u escape"
+          else return (utf8 u))
+
+    (* Any source character but a quote, a backslash or a line terminator. Tab
+       is the only control character below U+0020 that GraphQL source allows. *)
     val sNormal =
-        sat (fn c => c <> #"\"" andalso c <> #"\\" andalso not (Char.isCntrl c))
+        sat (fn c => (c >= #" " orelse c = #"\t")
+                     andalso c <> #"\"" andalso c <> #"\\") >>= (fn c => return (str c))
     val sEscaped =
         char #"\\" >>
-        ((char #"\"" >> return #"\"")
-         <|> (char #"\\" >> return #"\\")
-         <|> (char #"/"  >> return #"/")
-         <|> (char #"b"  >> return #"\b")
-         <|> (char #"f"  >> return #"\f")
-         <|> (char #"n"  >> return #"\n")
-         <|> (char #"r"  >> return #"\r")
-         <|> (char #"t"  >> return #"\t")
-         <|> (char #"u" >> count 4 hexDigit >>= (fn hs =>
-                return (chr (List.foldl (fn (c, a) => a * 16 + hexVal c) 0 hs mod 256)))))
+        ((char #"\"" >> return "\"")
+         <|> (char #"\\" >> return "\\")
+         <|> (char #"/"  >> return "/")
+         <|> (char #"b"  >> return "\b")
+         <|> (char #"f"  >> return "\f")
+         <|> (char #"n"  >> return "\n")
+         <|> (char #"r"  >> return "\r")
+         <|> (char #"t"  >> return "\t")
+         <|> (char #"u"  >> unicodeEscape))
     val pStringRaw =
         lexeme (char #"\"" >> many (sEscaped <|> sNormal) >>= (fn cs =>
-                char #"\"" >> return (implode cs)))
+                char #"\"" >> return (String.concat cs)))
     val pStringV = pStringRaw >>= (fn s => return (VString s))
 
     (* ---- variables ---- *)
@@ -167,21 +261,24 @@ struct
                     | "null"  => VNull
                     | _       => VEnum n))
 
-    (* ---- recursive value group ---- *)
-    fun pValue () =
-        choice [ pVar, pNumber, pStringV, pNameValue, pListV (), pObjectV () ]
-    and pListV () =
-        between (punct "[") (punct "]") (many (delay pValue)) >>= (fn xs =>
+    (* ---- recursive value group ----
+       `isConst` selects the grammar's Value[Const], which has no variables at
+       any depth. *)
+    fun pValue isConst () =
+        choice ((if isConst then [] else [ pVar ])
+                @ [ pNumber, pStringV, pNameValue, pListV isConst (), pObjectV isConst () ])
+    and pListV isConst () =
+        between (punct "[") (punct "]") (many (delay (pValue isConst))) >>= (fn xs =>
           return (VList xs))
-    and pObjectV () =
-        between (punct "{") (punct "}") (many (delay pObjField)) >>= (fn fs =>
+    and pObjectV isConst () =
+        between (punct "{") (punct "}") (many (delay (pObjField isConst))) >>= (fn fs =>
           return (VObject fs))
-    and pObjField () =
-        name >>= (fn k => punct ":" >> delay pValue >>= (fn v => return (k, v)))
+    and pObjField isConst () =
+        name >>= (fn k => punct ":" >> delay (pValue isConst) >>= (fn v => return (k, v)))
 
     (* ---- arguments & directives ---- *)
     fun pArgument () =
-        name >>= (fn n => punct ":" >> delay pValue >>= (fn v => return (n, v)))
+        name >>= (fn n => punct ":" >> delay (pValue false) >>= (fn v => return (n, v)))
     val argumentsOpt =
         option [] (between (punct "(") (punct ")") (many1 (delay pArgument)))
     fun pDirective () =
@@ -233,7 +330,7 @@ struct
     fun pVarDef () =
         varName >>= (fn v =>
         punct ":" >> pType () >>= (fn t =>
-        option NONE (punct "=" >> delay pValue >>= (fn d => return (SOME d))) >>= (fn dv =>
+        option NONE (punct "=" >> delay (pValue true) >>= (fn d => return (SOME d))) >>= (fn dv =>
           return { variable = v, ty = t, defaultValue = dv })))
     val pVarDefs =
         option [] (between (punct "(") (punct ")") (many1 (delay pVarDef)))
@@ -297,16 +394,46 @@ struct
               else String.str c
     fun quote s = "\"" ^ String.concat (List.map escChar (String.explode s)) ^ "\""
 
-    (* Force a decimal point / exponent so the literal re-parses as a float;
-       translate SML's `~` sign (mantissa and exponent) to GraphQL's `-`. *)
+    (* A float literal that reads back as the same real: the fewest significant
+       digits, from 12 up to 17, that do so. The digits come from StringCvt.SCI
+       and are laid out here (with an exponent when it is below -4 or not below
+       the digit count) because StringCvt.GEN lays them out differently on
+       MLton and Poly/ML. GraphQL cannot write an infinity or a NaN. *)
     fun fmtFloat r =
-        let
-          val s = Real.fmt (StringCvt.GEN NONE) r
-          val s = if CharVector.exists (fn c => c = #"." orelse c = #"E" orelse c = #"e") s
-                  then s else s ^ ".0"
-        in
-          String.implode (List.map (fn #"~" => #"-" | c => c) (String.explode s))
-        end
+        if not (Real.isFinite r) then
+          raise GraphQLError "cannot print a non-finite float"
+        else if Real.== (r, 0.0) then (if Real.signBit r then "-0.0" else "0.0")
+        else
+          let
+            val a = Real.abs r
+            fun digits n =
+                let val s = Real.fmt (StringCvt.SCI (SOME (n - 1))) a
+                in
+                  if n >= 17 then (n, s)
+                  else case realFromString s of
+                           SOME x => if Real.== (x, a) then (n, s) else digits (n + 1)
+                         | NONE => digits (n + 1)
+                end
+            val (n, s) = digits 12
+            val (mant, rest) = Substring.splitl (fn c => c <> #"E") (Substring.full s)
+            val e = Option.getOpt (Int.fromString (Substring.string (Substring.triml 1 rest)), 0)
+            val ds = List.filter Char.isDigit (Substring.explode mant)
+            fun trim (#"0" :: (cs as _ :: _)) = trim cs
+              | trim cs = cs
+            val ds = implode (List.rev (trim (List.rev ds)))
+            val len = String.size ds
+            fun zeros k = CharVector.tabulate (k, fn _ => #"0")
+            val body =
+                if e < ~4 orelse e >= n then
+                  String.substring (ds, 0, 1)
+                  ^ (if len > 1 then "." ^ String.extract (ds, 1, NONE) else "")
+                  ^ "E" ^ fixSign (Int.toString e)
+                else if e < 0 then "0." ^ zeros (~e - 1) ^ ds
+                else if len <= e + 1 then ds ^ zeros (e + 1 - len) ^ ".0"
+                else String.substring (ds, 0, e + 1) ^ "." ^ String.extract (ds, e + 1, NONE)
+          in
+            (if r < 0.0 then "-" else "") ^ body
+          end
 
     fun pValue v =
         case v of
@@ -383,8 +510,13 @@ struct
   fun listEq eq (xs, ys) =
       List.length xs = List.length ys andalso ListPair.all eq (xs, ys)
 
+  (* Equal within an epsilon. An infinity equals only itself: the epsilon would
+     be infinite too. *)
   fun realEq (a, b) =
-      Real.== (a, b) orelse Real.abs (a - b) <= 1.0E~9 * (Real.abs a + Real.abs b + 1.0)
+      Real.== (a, b)
+      orelse (Real.isNan a andalso Real.isNan b)
+      orelse (Real.isFinite a andalso Real.isFinite b
+              andalso Real.abs (a - b) <= 1.0E~9 * (Real.abs a + Real.abs b + 1.0))
 
   fun valueEq (a, b) =
       case (a, b) of
